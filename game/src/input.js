@@ -1,7 +1,6 @@
-// input.js — keyboard + mouse state for Lantern Bay Kart Rally.
-// One job only: turn device events into a plain input snapshot the race reads.
-
-'use strict';
+// input.js — keyboard and mouse. Arrow keys / WASD drive, SPACE drifts,
+// E uses the held item, P pauses, R restarts. Clicking the on-screen item
+// slot or the restart button does the same with the mouse.
 
 const Input = {
   up: false,
@@ -9,80 +8,98 @@ const Input = {
   left: false,
   right: false,
   drift: false,
-  useItem: false, // edge-triggered: true for one frame when Space is pressed
-  _useItemQueued: false,
-  enter: false, // edge-triggered
-  _enterQueued: false,
-  restart: false, // edge-triggered
-  _restartQueued: false,
-  mute: false, // edge-triggered
-  _muteQueued: false,
-  pointerX: 0,
-  pointerY: 0,
-  pointerDown: false, // edge-triggered
-  _pointerQueued: false,
-};
+  usePressed: false,
+  pausePressed: false,
+  restartPressed: false,
+  mouseX: 0,
+  mouseY: 0,
+  mouseClicked: false,
+  /** Rectangles the race registers as clickable (item slot, restart button). */
+  clickZones: [],
 
-const KEY_MAP = {
-  ArrowUp: 'up', KeyW: 'up',
-  ArrowDown: 'down', KeyS: 'down',
-  ArrowLeft: 'left', KeyA: 'left',
-  ArrowRight: 'right', KeyD: 'right',
-  ShiftLeft: 'drift', ShiftRight: 'drift',
-};
-
-function inputInstall() {
-  window.addEventListener('keydown', (e) => {
-    const name = KEY_MAP[e.code];
-    if (name) {
-      Input[name] = true;
-      e.preventDefault();
-      return;
-    }
-    if (e.code === 'Space') {
-      Input._useItemQueued = true;
-      e.preventDefault();
-    } else if (e.code === 'Enter') {
-      Input._enterQueued = true;
-    } else if (e.code === 'KeyR') {
-      Input._restartQueued = true;
-    } else if (e.code === 'KeyM') {
-      Input._muteQueued = true;
-    }
-  });
-  window.addEventListener('keyup', (e) => {
-    const name = KEY_MAP[e.code];
-    if (name) Input[name] = false;
-  });
-  window.addEventListener('blur', () => {
-    Input.up = Input.down = Input.left = Input.right = Input.drift = false;
-  });
-  const canvas = document.getElementById('game');
-  if (canvas) {
-    canvas.addEventListener('pointermove', (e) => {
-      const r = canvas.getBoundingClientRect();
-      Input.pointerX = (e.clientX - r.left) * (canvas.width / r.width);
-      Input.pointerY = (e.clientY - r.top) * (canvas.height / r.height);
+  attach(canvas) {
+    const keymap = {
+      ArrowUp: 'up', KeyW: 'up',
+      ArrowDown: 'down', KeyS: 'down',
+      ArrowLeft: 'left', KeyA: 'left',
+      ArrowRight: 'right', KeyD: 'right',
+      Space: 'drift',
+    };
+    window.addEventListener('keydown', (e) => {
+      if (keymap[e.code] !== undefined) {
+        Input[keymap[e.code]] = true;
+        e.preventDefault();
+      }
+      if (e.code === 'KeyE' && !e.repeat) Input.usePressed = true;
+      if (e.code === 'KeyP' && !e.repeat) Input.pausePressed = true;
+      if (e.code === 'KeyR' && !e.repeat) Input.restartPressed = true;
+      AudioEngine.init();
+    });
+    window.addEventListener('keyup', (e) => {
+      if (keymap[e.code] !== undefined) Input[keymap[e.code]] = false;
     });
     canvas.addEventListener('pointerdown', (e) => {
-      const r = canvas.getBoundingClientRect();
-      Input.pointerX = (e.clientX - r.left) * (canvas.width / r.width);
-      Input.pointerY = (e.clientY - r.top) * (canvas.height / r.height);
-      Input._pointerQueued = true;
+      const rect = canvas.getBoundingClientRect();
+      Input.mouseX = (e.clientX - rect.left) * (canvas.width / rect.width);
+      Input.mouseY = (e.clientY - rect.top) * (canvas.height / rect.height);
+      Input.mouseClicked = true;
+      AudioEngine.init();
     });
-  }
-}
+    // Losing the window must not leave a key stuck down.
+    window.addEventListener('blur', () => {
+      Input.up = Input.down = Input.left = Input.right = Input.drift = false;
+    });
+  },
 
-// Call once per frame at the top of the loop: promote queued edges.
-function inputBeginFrame() {
-  Input.useItem = Input._useItemQueued;
-  Input._useItemQueued = false;
-  Input.enter = Input._enterQueued;
-  Input._enterQueued = false;
-  Input.restart = Input._restartQueued;
-  Input._restartQueued = false;
-  Input.mute = Input._muteQueued;
-  Input._muteQueued = false;
-  Input.pointerDown = Input._pointerQueued;
-  Input._pointerQueued = false;
-}
+  /** Drive input for the player kart, as karts.js expects it. */
+  drive() {
+    let steer = 0;
+    if (this.left) steer -= 1;
+    if (this.right) steer += 1;
+    return {
+      steer,
+      gas: this.up ? 1 : 0,
+      brake: this.down ? 1 : 0,
+      drift: this.drift,
+    };
+  },
+
+  /** True once when the player pressed E or clicked the item slot. */
+  consumeUse() {
+    let used = this.usePressed;
+    this.usePressed = false;
+    if (this.mouseClicked) {
+      for (const zone of this.clickZones) {
+        if (zone.id === 'item' && this.mouseX >= zone.x && this.mouseX <= zone.x + zone.w &&
+            this.mouseY >= zone.y && this.mouseY <= zone.y + zone.h) {
+          used = true;
+        }
+      }
+    }
+    return used;
+  },
+
+  consumePause() {
+    const p = this.pausePressed;
+    this.pausePressed = false;
+    return p;
+  },
+
+  consumeRestart() {
+    let r = this.restartPressed;
+    this.restartPressed = false;
+    if (this.mouseClicked) {
+      for (const zone of this.clickZones) {
+        if (zone.id === 'restart' && this.mouseX >= zone.x && this.mouseX <= zone.x + zone.w &&
+            this.mouseY >= zone.y && this.mouseY <= zone.y + zone.h) {
+          r = true;
+        }
+      }
+    }
+    return r;
+  },
+
+  endFrame() {
+    this.mouseClicked = false;
+  },
+};
